@@ -69,10 +69,10 @@ export default class UserbaseClient {
 
     /* Static Fields */
     private static readonly PLATFORM_TRANSPORT: Transport = {              // Default fetch-backed transport for production construction
-        send: UserbaseClient.#platformSend,
+        send: (request: Request): Promise<Response> => UserbaseClient.#platformSend(request),
     };
     private static readonly PLATFORM_CLOCK: Clock = {                      // Default Date-backed clock for production construction
-        now: UserbaseClient.#platformNow,
+        now: (): number => UserbaseClient.#platformNow(),
     };
 
     /* Instance Fields */
