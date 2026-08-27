@@ -131,7 +131,7 @@ export default class Administration {
             "POST",
             "/admin/bootstrap",
             undefined,
-            Administration.#pick(args, ["secret", "email", "password"]),
+            { ...args },
             "none",
         ) as Promise<Profile>;
     }
@@ -139,13 +139,13 @@ export default class Administration {
     // METHOD :: adminListUsersArgs -> PROMISE([profile])
     // Lists users with optional paging query fields.
     adminListUsers(args: AdminListUsersArgs): Promise<Profile[]> {
-        return this._client.request("GET", "/admin/users", Administration.#pick(args, ["limit", "offset"])) as Promise<Profile[]>;
+        return this._client.request("GET", "/admin/users", { ...args }) as Promise<Profile[]>;
     }
 
     // METHOD :: idStringArgs -> PROMISE(profile)
     // Reads an administrative user record.
     adminGetUser(args: IdStringArgs): Promise<Profile> {
-        return this._client.request("GET", "/admin/user", Administration.#pick(args, ["id"])) as Promise<Profile>;
+        return this._client.request("GET", "/admin/user", { ...args }) as Promise<Profile>;
     }
 
     // METHOD :: adminCreateUserArgs -> PROMISE(profile)
@@ -155,20 +155,21 @@ export default class Administration {
             "POST",
             "/admin/users",
             undefined,
-            Administration.#pick(args, ["email", "password", "name", "roles", "status", "email_verified"]),
+            { ...args },
         ) as Promise<Profile>;
     }
 
     // METHOD :: adminUpdateUserArgs -> PROMISE(profile)
     // Updates a user by query id.
     adminUpdateUser(args: AdminUpdateUserArgs): Promise<Profile> {
-        return this._client.request("PATCH", "/admin/user", Administration.#pick(args, ["id"]), Administration.#pick(args, ["name", "status", "roles"])) as Promise<Profile>;
+        const { id, ...body } = args;
+        return this._client.request("PATCH", "/admin/user", { id }, body) as Promise<Profile>;
     }
 
     // METHOD :: idStringArgs -> PROMISE(VOID)
     // Deletes a user by query id.
     adminDeleteUser(args: IdStringArgs): Promise<void> {
-        return this._client.request("DELETE", "/admin/user", Administration.#pick(args, ["id"])) as Promise<void>;
+        return this._client.request("DELETE", "/admin/user", { ...args }) as Promise<void>;
     }
 
     // METHOD :: VOID -> PROMISE([roleEntry])
@@ -180,19 +181,20 @@ export default class Administration {
     // METHOD :: roleArgs -> PROMISE(roleEntry)
     // Creates a role.
     createRole(args: RoleArgs): Promise<RoleEntry> {
-        return this._client.request("POST", "/admin/roles", undefined, Administration.#pick(args, ["name", "permissions", "scoped"])) as Promise<RoleEntry>;
+        return this._client.request("POST", "/admin/roles", undefined, { ...args }) as Promise<RoleEntry>;
     }
 
     // METHOD :: roleArgs -> PROMISE(roleEntry)
     // Updates a role by query name.
     updateRole(args: RoleArgs): Promise<RoleEntry> {
-        return this._client.request("PUT", "/admin/role", Administration.#pick(args, ["name"]), Administration.#pick(args, ["permissions", "scoped"])) as Promise<RoleEntry>;
+        const { name, ...body } = args;
+        return this._client.request("PUT", "/admin/role", { name }, body) as Promise<RoleEntry>;
     }
 
     // METHOD :: nameArgs -> PROMISE(VOID)
     // Deletes a role by query name.
     deleteRole(args: NameArgs): Promise<void> {
-        return this._client.request("DELETE", "/admin/role", Administration.#pick(args, ["name"])) as Promise<void>;
+        return this._client.request("DELETE", "/admin/role", { ...args }) as Promise<void>;
     }
 
     // METHOD :: VOID -> PROMISE([permissionEntry])
@@ -204,19 +206,20 @@ export default class Administration {
     // METHOD :: nameArgs -> PROMISE(permissionEntry)
     // Creates a permission.
     createPermission(args: NameArgs): Promise<PermissionEntry> {
-        return this._client.request("POST", "/admin/permissions", undefined, Administration.#pick(args, ["name"])) as Promise<PermissionEntry>;
+        return this._client.request("POST", "/admin/permissions", undefined, { ...args }) as Promise<PermissionEntry>;
     }
 
     // METHOD :: updatePermissionArgs -> PROMISE(permissionEntry)
     // Updates a permission by query name.
     updatePermission(args: UpdatePermissionArgs): Promise<PermissionEntry> {
-        return this._client.request("PUT", "/admin/permission", Administration.#pick(args, ["name"]), Administration.#pick(args, ["new_name"])) as Promise<PermissionEntry>;
+        const { name, ...body } = args;
+        return this._client.request("PUT", "/admin/permission", { name }, body) as Promise<PermissionEntry>;
     }
 
     // METHOD :: nameArgs -> PROMISE(VOID)
     // Deletes a permission by query name.
     deletePermission(args: NameArgs): Promise<void> {
-        return this._client.request("DELETE", "/admin/permission", Administration.#pick(args, ["name"])) as Promise<void>;
+        return this._client.request("DELETE", "/admin/permission", { ...args }) as Promise<void>;
     }
 
     // METHOD :: VOID -> PROMISE([groupEntry])
@@ -228,37 +231,38 @@ export default class Administration {
     // METHOD :: idNumberArgs -> PROMISE(groupEntry)
     // Reads a group by query id.
     getGroup(args: IdNumberArgs): Promise<GroupEntry> {
-        return this._client.request("GET", "/admin/group", Administration.#pick(args, ["id"])) as Promise<GroupEntry>;
+        return this._client.request("GET", "/admin/group", { ...args }) as Promise<GroupEntry>;
     }
 
     // METHOD :: createGroupArgs -> PROMISE(groupEntry)
     // Creates a group.
     createGroup(args: CreateGroupArgs): Promise<GroupEntry> {
-        return this._client.request("POST", "/admin/groups", undefined, Administration.#pick(args, ["name", "roles"])) as Promise<GroupEntry>;
+        return this._client.request("POST", "/admin/groups", undefined, { ...args }) as Promise<GroupEntry>;
     }
 
     // METHOD :: updateGroupArgs -> PROMISE(groupEntry)
     // Updates a group by query id.
     updateGroup(args: UpdateGroupArgs): Promise<GroupEntry> {
-        return this._client.request("PATCH", "/admin/group", Administration.#pick(args, ["id"]), Administration.#pick(args, ["name", "roles"])) as Promise<GroupEntry>;
+        const { id, ...body } = args;
+        return this._client.request("PATCH", "/admin/group", { id }, body) as Promise<GroupEntry>;
     }
 
     // METHOD :: idNumberArgs -> PROMISE(VOID)
     // Deletes a group by query id.
     deleteGroup(args: IdNumberArgs): Promise<void> {
-        return this._client.request("DELETE", "/admin/group", Administration.#pick(args, ["id"])) as Promise<void>;
+        return this._client.request("DELETE", "/admin/group", { ...args }) as Promise<void>;
     }
 
     // METHOD :: groupMemberArgs -> PROMISE({status:STRING})
     // Adds a member to a group.
     addGroupMember(args: GroupMemberArgs): Promise<{ status: "member_added" }> {
-        return this._client.request("POST", "/admin/group/member", Administration.#pick(args, ["id", "user_id"])) as Promise<{ status: "member_added" }>;
+        return this._client.request("POST", "/admin/group/member", { ...args }) as Promise<{ status: "member_added" }>;
     }
 
     // METHOD :: groupMemberArgs -> PROMISE(VOID)
     // Removes a member from a group.
     removeGroupMember(args: GroupMemberArgs): Promise<void> {
-        return this._client.request("DELETE", "/admin/group/member", Administration.#pick(args, ["id", "user_id"])) as Promise<void>;
+        return this._client.request("DELETE", "/admin/group/member", { ...args }) as Promise<void>;
     }
 
     /**
@@ -273,26 +277,6 @@ export default class Administration {
         return new this(client);
     }
 
-    /**
-     *
-     * Private Static Methods
-     *
-     */
-
-    // METHOD :: OBJECT, [STRING] -> ARRAY<STRING, UNKNOWN>
-    // Copies named present fields in listed order.
-    static #pick(source: object | undefined, names: string[]): Record<string, unknown> {
-        const sourceMap = source as Record<string, unknown> | undefined;
-        const result: Record<string, unknown> = {};
-
-        for (const name of names) {
-            if (sourceMap?.[name] !== undefined) {
-                result[name] = sourceMap[name];
-            }
-        }
-
-        return result;
-    }
 }
 
 export { Administration };

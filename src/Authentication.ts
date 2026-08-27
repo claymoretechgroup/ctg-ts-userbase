@@ -92,7 +92,7 @@ export default class Authentication {
             "POST",
             "/auth/register",
             undefined,
-            Authentication.#pick(args, ["email", "password", "name"]),
+            { ...args },
             "none",
         ) as Promise<{ status: "verification_sent" }>;
     }
@@ -100,7 +100,7 @@ export default class Authentication {
     // METHOD :: tokenArgs -> PROMISE(profile)
     // Verifies an email-token flow without sending a bearer credential.
     verifyEmail(args: TokenArgs): Promise<Profile> {
-        return this._client.request("POST", "/auth/verify-email", undefined, Authentication.#pick(args, ["token"]), "none") as Promise<Profile>;
+        return this._client.request("POST", "/auth/verify-email", undefined, { ...args }, "none") as Promise<Profile>;
     }
 
     // METHOD :: loginArgs -> PROMISE(loginResult)
@@ -110,7 +110,7 @@ export default class Authentication {
             "POST",
             "/auth/login",
             undefined,
-            Authentication.#pick(args, ["email", "password"]),
+            { ...args },
             "none",
         ) as LoginResult;
 
@@ -125,12 +125,13 @@ export default class Authentication {
     // METHOD :: verifyMFAArgs -> PROMISE(authenticated)
     // Completes an MFA login with the challenge token as bearer credential.
     async verifyMFA(args: VerifyMFAArgs): Promise<Authenticated> {
+        const { mfa_token, ...body } = args;
         const result = await this._client.request(
             "POST",
             "/auth/mfa/verify",
             undefined,
-            Authentication.#pick(args, ["code", "recovery_code"]),
-            args.mfa_token,
+            body,
+            mfa_token,
         ) as Authenticated;
 
         this._client[ESTABLISH_SESSION](result.access_token);
@@ -170,7 +171,7 @@ export default class Authentication {
             "POST",
             "/password/forgot",
             undefined,
-            Authentication.#pick(args, ["email"]),
+            { ...args },
             "none",
         ) as Promise<{ status: "reset_sent" }>;
     }
@@ -182,7 +183,7 @@ export default class Authentication {
             "POST",
             "/password/reset",
             undefined,
-            Authentication.#pick(args, ["token", "new_password", "code", "recovery_code"]),
+            { ...args },
             "none",
         ) as Promise<{ status: "password_reset" }>;
     }
@@ -199,26 +200,6 @@ export default class Authentication {
         return new this(client);
     }
 
-    /**
-     *
-     * Private Static Methods
-     *
-     */
-
-    // METHOD :: OBJECT, [STRING] -> ARRAY<STRING, UNKNOWN>
-    // Copies named present fields in listed order.
-    static #pick(source: object | undefined, names: string[]): Record<string, unknown> {
-        const sourceMap = source as Record<string, unknown> | undefined;
-        const result: Record<string, unknown> = {};
-
-        for (const name of names) {
-            if (sourceMap?.[name] !== undefined) {
-                result[name] = sourceMap[name];
-            }
-        }
-
-        return result;
-    }
 }
 
 export { Authentication };

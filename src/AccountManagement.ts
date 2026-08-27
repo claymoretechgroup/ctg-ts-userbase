@@ -89,7 +89,7 @@ export default class AccountManagement {
     // METHOD :: updateProfileArgs -> PROMISE(profile)
     // Updates current profile fields.
     updateProfile(args: UpdateProfileArgs): Promise<Profile> {
-        return this._client.request("PATCH", "/me", undefined, AccountManagement.#pick(args, ["name"])) as Promise<Profile>;
+        return this._client.request("PATCH", "/me", undefined, { ...args }) as Promise<Profile>;
     }
 
     // METHOD :: changePasswordArgs -> PROMISE({status:STRING})
@@ -99,7 +99,7 @@ export default class AccountManagement {
             "POST",
             "/me/password",
             undefined,
-            AccountManagement.#pick(args, ["current_password", "new_password"]),
+            { ...args },
         ) as Promise<{ status: "password_changed" }>;
     }
 
@@ -110,14 +110,14 @@ export default class AccountManagement {
             "POST",
             "/me/email",
             undefined,
-            AccountManagement.#pick(args, ["new_email", "password", "code", "recovery_code"]),
+            { ...args },
         ) as Promise<{ status: "verification_sent" }>;
     }
 
     // METHOD :: tokenArgs -> PROMISE(profile)
     // Confirms an email-change token without sending a bearer credential.
     confirmEmailChange(args: TokenArgs): Promise<Profile> {
-        return this._client.request("POST", "/me/email/confirm", undefined, AccountManagement.#pick(args, ["token"]), "none") as Promise<Profile>;
+        return this._client.request("POST", "/me/email/confirm", undefined, { ...args }, "none") as Promise<Profile>;
     }
 
     // METHOD :: tokenArgs -> PROMISE({status:STRING})
@@ -127,7 +127,7 @@ export default class AccountManagement {
             "POST",
             "/me/email/revert",
             undefined,
-            AccountManagement.#pick(args, ["token"]),
+            { ...args },
             "none",
         ) as Promise<{ status: "reverted" }>;
     }
@@ -141,7 +141,7 @@ export default class AccountManagement {
     // METHOD :: confirmMFAArgs -> PROMISE({recovery_codes:[STRING]})
     // Confirms MFA setup.
     confirmMFA(args: ConfirmMFAArgs): Promise<{ recovery_codes: string[] }> {
-        return this._client.request("POST", "/mfa/confirm", undefined, AccountManagement.#pick(args, ["code"])) as Promise<{ recovery_codes: string[] }>;
+        return this._client.request("POST", "/mfa/confirm", undefined, { ...args }) as Promise<{ recovery_codes: string[] }>;
     }
 
     // METHOD :: disableMFAArgs -> PROMISE(profile)
@@ -151,7 +151,7 @@ export default class AccountManagement {
             "POST",
             "/mfa/disable",
             undefined,
-            AccountManagement.#pick(args, ["password", "code", "recovery_code"]),
+            { ...args },
         ) as Promise<Profile>;
     }
 
@@ -164,7 +164,7 @@ export default class AccountManagement {
     // METHOD :: idStringArgs -> PROMISE(VOID)
     // Revokes one session by query id.
     revokeSession(args: IdStringArgs): Promise<void> {
-        return this._client.request("DELETE", "/me/session", AccountManagement.#pick(args, ["id"])) as Promise<void>;
+        return this._client.request("DELETE", "/me/session", { ...args }) as Promise<void>;
     }
 
     // METHOD :: VOID -> PROMISE({status:STRING, count:NUMBER})
@@ -185,26 +185,6 @@ export default class AccountManagement {
         return new this(client);
     }
 
-    /**
-     *
-     * Private Static Methods
-     *
-     */
-
-    // METHOD :: OBJECT, [STRING] -> ARRAY<STRING, UNKNOWN>
-    // Copies named present fields in listed order.
-    static #pick(source: object | undefined, names: string[]): Record<string, unknown> {
-        const sourceMap = source as Record<string, unknown> | undefined;
-        const result: Record<string, unknown> = {};
-
-        for (const name of names) {
-            if (sourceMap?.[name] !== undefined) {
-                result[name] = sourceMap[name];
-            }
-        }
-
-        return result;
-    }
 }
 
 export { AccountManagement };
