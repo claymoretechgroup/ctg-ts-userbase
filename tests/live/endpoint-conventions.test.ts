@@ -8,17 +8,10 @@ import { randomUUID } from "node:crypto";                            // Generate
 import { resolve } from "node:path";                              // Resolves configured live fixture paths
 import { fileURLToPath } from "node:url";                           // Converts fixture URLs to filesystem paths
 import {
-    describe,                        // Vitest suite grouping
-    expect,                          // Vitest assertion helper
-    it,                              // Vitest case declaration
-} from "vitest";
-import {
     CTGTest,                         // Chainable conformance test runner
     CTGTestPredicates,               // Predicate helpers for conformance assertions
-    CTGTestResult,                   // Result status constants
 } from "ctg-js-test";
-
-const { STATUS } = CTGTestResult;
+import type { TestFile } from "../run.js";                         // Test manifest contract consumed by the CTG-native runner
 
 const baseUrl = (process.env.STAGING_URL ?? "http://localhost:8096").replace(/\/+$/, "");
 const defaultFixturePath = fileURLToPath(new URL("../../../php/ctg-php-userbase/staging/data/seed-output.json", import.meta.url));
@@ -27,10 +20,6 @@ const fixturePath = process.env.SEED_FIXTURE === undefined
     : resolve(process.cwd(), process.env.SEED_FIXTURE);
 const fixtureExists = existsSync(fixturePath);
 const fixture = (fixtureExists ? JSON.parse(readFileSync(fixturePath, "utf8")) : { user: { email: "", password: "" }, totp_user: { email: "", password: "", totp_secret: "" } }) as LiveFixture;
-
-if (!fixtureExists) {
-    console.warn(`Skipping live endpoint convention tests: seed fixture not found at ${fixturePath}`);
-}
 
 const splitSetCookie = (value: string): string[] => value.split(/,(?=\s*[^;=]+=[^;]+)/g).map((one) => one.trim()).filter(Boolean);
 
@@ -148,185 +137,213 @@ const login = (credentials: LiveCredentials): Promise<LiveWireResponse> => fetch
     body: { email: credentials.email, password: credentials.password }
 });
 
-describe.skipIf(!fixtureExists)("live endpoint convention conformance", () => {
-    // Cross-origin renewal is owned by the browser suite because Node fetch cannot model browser SameSite withholding and replay behavior.
+const testFile: TestFile = {
+    label: "live endpoint convention conformance",
+    ...(fixtureExists ? {} : { skip: `Skipping live endpoint convention tests: seed fixture not found at ${fixturePath}` }),
+    cases: [
+        // Cross-origin renewal is owned by the browser suite because Node fetch cannot model browser SameSite withholding and replay behavior.,
 
-    it("A success response with a body is JSON object { success: true, result: <the endpoint's success shape> }", async () => {
-        const state = await CTGTest.init("conventions success envelope")
-            .stage("act", async () => fetchWire("/auth/register", {
-                body: { email: randomEmail("success"), password: randomPassword() }
-            }))
-            .assert("success envelope", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 200 &&
-                response.body.success === true &&
-                response.body.result.status === "verification_sent"
-            )))
-            .start(undefined);
+        {
+            label: "A success response with a body is JSON object { success: true, result: <the endpoint's success shape> }",
+            run: async () => {
+                const state = await CTGTest.init("conventions success envelope")
+                    .stage("act", async () => fetchWire("/auth/register", {
+                        body: { email: randomEmail("success"), password: randomPassword() }
+                    }))
+                    .assert("success envelope", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 200 &&
+                        response.body.success === true &&
+                        response.body.result.status === "verification_sent"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "A failure response is JSON object { success: false, result: <one of the three failure shapes> }",
+            run: async () => {
+                const state = await CTGTest.init("conventions failure envelope")
+                    .stage("act", async () => login({ email: randomEmail("nobody"), password: randomPassword() }))
+                    .assert("failure envelope", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 403 &&
+                        response.body.success === false &&
+                        typeof response.body.result === "object" &&
+                        response.body.result.type === "INVALID_CREDENTIALS"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("A failure response is JSON object { success: false, result: <one of the three failure shapes> }", async () => {
-        const state = await CTGTest.init("conventions failure envelope")
-            .stage("act", async () => login({ email: randomEmail("nobody"), password: randomPassword() }))
-            .assert("failure envelope", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 403 &&
-                response.body.success === false &&
-                typeof response.body.result === "object" &&
-                response.body.result.type === "INVALID_CREDENTIALS"
-            )))
-            .start(undefined);
+        {
+            label: "A response with status 204 carries no body",
+            run: async () => {
+                const state = await CTGTest.init("conventions bodyless 204")
+                    .stage("act", async () => {
+                        const account = await registerAndVerifyFreshUser();
+                        await login(account);
+                        const second = await login(account);
+                        const sessions = await fetchWire("/me/sessions", {
+                            method: "GET",
+                            bearer: second.body.result.access_token
+                        });
+                        const target = sessions.body.result.find((one) => one.current === false) ?? sessions.body.result[0];
+                        if (target === undefined || target.id === undefined) {
+                            throw new Error("Expected a session target");
+                        }
+                        return fetchWire(`/me/session?id=${encodeURIComponent(target.id)}`, {
+                            method: "DELETE",
+                            bearer: second.body.result.access_token
+                        });
+                    })
+                    .assert("empty response", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 204 &&
+                        response.text === "" &&
+                        response.body === null
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "A 401 response carries the authentication failure shape: result is a plain string, and success is false",
+            run: async () => {
+                const state = await CTGTest.init("conventions 401 authentication failure")
+                    .stage("act", async () => fetchWire("/auth/refresh"))
+                    .assert("plain string result", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 401 &&
+                        response.body.success === false &&
+                        typeof response.body.result === "string"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("A response with status 204 carries no body", async () => {
-        const state = await CTGTest.init("conventions bodyless 204")
-            .stage("act", async () => {
-                const account = await registerAndVerifyFreshUser();
-                await login(account);
-                const second = await login(account);
-                const sessions = await fetchWire("/me/sessions", {
-                    method: "GET",
-                    bearer: second.body.result.access_token
-                });
-                const target = sessions.body.result.find((one) => one.current === false) ?? sessions.body.result[0];
-                if (target === undefined || target.id === undefined) {
-                    throw new Error("Expected a session target");
-                }
-                return fetchWire(`/me/session?id=${encodeURIComponent(target.id)}`, {
-                    method: "DELETE",
-                    bearer: second.body.result.access_token
-                });
-            })
-            .assert("empty response", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 204 &&
-                response.text === "" &&
-                response.body === null
-            )))
-            .start(undefined);
+        {
+            label: "A 403 response carries the operation failure shape, and a permission refusal carries type PERMISSION_DENIED",
+            run: async () => {
+                const state = await CTGTest.init("conventions 403 permission failure")
+                    .stage("act", async () => {
+                        const signedIn = await login(fixture.user);
+                        return fetchWire("/admin/users", {
+                            method: "GET",
+                            bearer: signedIn.body.result.access_token
+                        });
+                    })
+                    .assert("permission denied result", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 403 &&
+                        response.body.success === false &&
+                        response.body.result.type === "PERMISSION_DENIED"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "A parameter failure carries success false and a result map keyed by parameter name",
+            run: async () => {
+                const state = await CTGTest.init("conventions parameter failure")
+                    .stage("act", async () => fetchWire("/auth/login", {
+                        body: { email: randomEmail("missing-password") }
+                    }))
+                    .assert("parameter map", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 400 &&
+                        response.body.success === false &&
+                        response.body.result.password === "Required"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("A 401 response carries the authentication failure shape: result is a plain string, and success is false", async () => {
-        const state = await CTGTest.init("conventions 401 authentication failure")
-            .stage("act", async () => fetchWire("/auth/refresh"))
-            .assert("plain string result", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 401 &&
-                response.body.success === false &&
-                typeof response.body.result === "string"
-            )))
-            .start(undefined);
+        {
+            label: "A non-empty request body with a non-JSON content type is rejected with status 400 and the operation failure shape",
+            run: async () => {
+                const state = await CTGTest.init("conventions rejects non-json")
+                    .stage("act", async () => fetchWire("/auth/login", {
+                        body: `email=${encodeURIComponent(randomEmail("form"))}&password=${encodeURIComponent(randomPassword())}`,
+                        headers: { "Content-Type": "application/x-www-form-urlencoded" }
+                    }))
+                    .assert("invalid content type", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 400 &&
+                        response.body.success === false &&
+                        response.body.result.type === "INVALID_CONTENT_TYPE"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "No response body contains a plaintext refresh credential",
+            run: async () => {
+                const state = await CTGTest.init("conventions no refresh credential in body")
+                    .stage("act", async () => {
+                        const signedIn = await login(fixture.user);
+                        const cookie = cookieNamed(signedIn, "refresh_token");
+                        return { signedIn, cookie };
+                    })
+                    .assert("body excludes cookie credential", (state) => state.subject, CTGTestPredicates.satisfies(({ signedIn, cookie }: { signedIn: LiveWireResponse; cookie: string | null }) => (
+                        cookie !== null &&
+                        mentionsRefreshCredential(signedIn, cookie) === false
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("A 403 response carries the operation failure shape, and a permission refusal carries type PERMISSION_DENIED", async () => {
-        const state = await CTGTest.init("conventions 403 permission failure")
-            .stage("act", async () => {
-                const signedIn = await login(fixture.user);
-                return fetchWire("/admin/users", {
-                    method: "GET",
-                    bearer: signedIn.body.result.access_token
-                });
-            })
-            .assert("permission denied result", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 403 &&
-                response.body.success === false &&
-                response.body.result.type === "PERMISSION_DENIED"
-            )))
-            .start(undefined);
+        {
+            label: "A response that sets the refresh cookie uses HttpOnly, Secure, SameSite=Strict, and Path=/auth",
+            run: async () => {
+                const state = await CTGTest.init("conventions refresh cookie attributes")
+                    .stage("act", async () => cookieNamed(await login(fixture.user), "refresh_token"))
+                    .assert("refresh cookie attributes", (state) => state.subject, CTGTestPredicates.satisfies((cookie: string | null) => (
+                        cookie !== null &&
+                        cookie.startsWith("refresh_token=") &&
+                        hasAttribute(cookie, "HttpOnly") &&
+                        hasAttribute(cookie, "Secure") &&
+                        attribute(cookie, "SameSite") === "Strict" &&
+                        attribute(cookie, "Path") === "/auth"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "A refresh request with no cookie present returns 401 with the authentication failure shape",
+            run: async () => {
+                const state = await CTGTest.init("conventions refresh no cookie")
+                    .stage("act", async () => fetchWire("/auth/refresh"))
+                    .assert("401 authentication failure", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 401 &&
+                        response.body.success === false &&
+                        typeof response.body.result === "string"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("A parameter failure carries success false and a result map keyed by parameter name", async () => {
-        const state = await CTGTest.init("conventions parameter failure")
-            .stage("act", async () => fetchWire("/auth/login", {
-                body: { email: randomEmail("missing-password") }
-            }))
-            .assert("parameter map", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 400 &&
-                response.body.success === false &&
-                response.body.result.password === "Required"
-            )))
-            .start(undefined);
+        {
+            label: "A logout request with no cookie present returns 200 with the ordinary logout success shape",
+            run: async () => {
+                const state = await CTGTest.init("conventions logout no cookie")
+                    .stage("act", async () => fetchWire("/auth/logout"))
+                    .assert("ordinary logout success", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
+                        response.status === 200 &&
+                        response.body.success === true &&
+                        response.body.result.status === "logged_out"
+                    )))
+                    .start(undefined);
+                return state;
+            }
+        }
+    ]
+};
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("A non-empty request body with a non-JSON content type is rejected with status 400 and the operation failure shape", async () => {
-        const state = await CTGTest.init("conventions rejects non-json")
-            .stage("act", async () => fetchWire("/auth/login", {
-                body: `email=${encodeURIComponent(randomEmail("form"))}&password=${encodeURIComponent(randomPassword())}`,
-                headers: { "Content-Type": "application/x-www-form-urlencoded" }
-            }))
-            .assert("invalid content type", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 400 &&
-                response.body.success === false &&
-                response.body.result.type === "INVALID_CONTENT_TYPE"
-            )))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("No response body contains a plaintext refresh credential", async () => {
-        const state = await CTGTest.init("conventions no refresh credential in body")
-            .stage("act", async () => {
-                const signedIn = await login(fixture.user);
-                const cookie = cookieNamed(signedIn, "refresh_token");
-                return { signedIn, cookie };
-            })
-            .assert("body excludes cookie credential", (state) => state.subject, CTGTestPredicates.satisfies(({ signedIn, cookie }: { signedIn: LiveWireResponse; cookie: string | null }) => (
-                cookie !== null &&
-                mentionsRefreshCredential(signedIn, cookie) === false
-            )))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("A response that sets the refresh cookie uses HttpOnly, Secure, SameSite=Strict, and Path=/auth", async () => {
-        const state = await CTGTest.init("conventions refresh cookie attributes")
-            .stage("act", async () => cookieNamed(await login(fixture.user), "refresh_token"))
-            .assert("refresh cookie attributes", (state) => state.subject, CTGTestPredicates.satisfies((cookie: string | null) => (
-                cookie !== null &&
-                cookie.startsWith("refresh_token=") &&
-                hasAttribute(cookie, "HttpOnly") &&
-                hasAttribute(cookie, "Secure") &&
-                attribute(cookie, "SameSite") === "Strict" &&
-                attribute(cookie, "Path") === "/auth"
-            )))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("A refresh request with no cookie present returns 401 with the authentication failure shape", async () => {
-        const state = await CTGTest.init("conventions refresh no cookie")
-            .stage("act", async () => fetchWire("/auth/refresh"))
-            .assert("401 authentication failure", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 401 &&
-                response.body.success === false &&
-                typeof response.body.result === "string"
-            )))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("A logout request with no cookie present returns 200 with the ordinary logout success shape", async () => {
-        const state = await CTGTest.init("conventions logout no cookie")
-            .stage("act", async () => fetchWire("/auth/logout"))
-            .assert("ordinary logout success", (state) => state.subject, CTGTestPredicates.satisfies((response: LiveWireResponse) => (
-                response.status === 200 &&
-                response.body.success === true &&
-                response.body.result.status === "logged_out"
-            )))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-});
+export default testFile;

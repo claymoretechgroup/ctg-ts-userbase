@@ -1,15 +1,10 @@
 // realizes: core/02-client.md > Conformance Test Cases > Client Surface and Category Application
 
 import {
-    describe,                        // Vitest suite grouping
-    expect,                          // Vitest assertion helper
-    it,                              // Vitest case declaration
-} from "vitest";
-import {
     CTGTest,                         // Chainable conformance test runner
     CTGTestPredicates,               // Predicate helpers for conformance assertions
-    CTGTestResult,                   // Result status constants
 } from "ctg-js-test";
+import type { TestFile } from "../run.js";                         // Test manifest contract consumed by the CTG-native runner
 import UserbaseClient from "../../src/UserbaseClient.js";              // Client under conformance test
 import Authentication from "../../src/Authentication.js";            // Authentication operation group under test
 import AccountManagement from "../../src/AccountManagement.js";      // Account-management operation group under test
@@ -18,8 +13,6 @@ import Authorization from "../../src/Authorization.js";              // Authoriz
 import type { Authenticated } from "../../src/types.js";            // Completed authentication result used by assertions
 import ScriptedTransport from "../support/ScriptedTransport.js";    // Deterministic transport test double
 import FixedClock from "../support/FixedClock.js";                  // Deterministic clock test double
-
-const { STATUS } = CTGTestResult;
 
 const authOperations = ["register", "verifyEmail", "login", "verifyMFA", "refresh", "logout", "forgotPassword", "resetPassword"];
 const accountOperations = ["getProfile", "updateProfile", "changePassword", "requestEmailChange", "confirmEmailChange", "revertEmailChange", "setupMFA", "confirmMFA", "disableMFA", "listSessions", "revokeSession", "revokeOtherSessions"];
@@ -100,262 +93,288 @@ const rejectValue = async (promise: TestPromise): Promise<TestErrorShape | null>
     }
 };
 
-describe("core client surface and category application conformance", () => {
+const testFile: TestFile = {
+    label: "core client surface and category application conformance",
+    cases: [
+        {
+            label: "client has fixed surface and no authentication, accountManagement, administration, or authorization property",
+            run: async () => {
+                const state = await CTGTest.init("client fixed surface")
+                    .stage("construct", () => collectClientSurface(clientFor([]).client))
+                    .assert("surface", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        request: "function",
+                        session: "function",
+                        subscribe: "function",
+                        isSessionActive: "function",
+                        authentication: undefined,
+                        accountManagement: undefined,
+                        administration: undefined,
+                        authorization: undefined
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("client has fixed surface and no authentication, accountManagement, administration, or authorization property", async () => {
-        const state = await CTGTest.init("client fixed surface")
-            .stage("construct", () => collectClientSurface(clientFor([]).client))
-            .assert("surface", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                request: "function",
-                session: "function",
-                subscribe: "function",
-                isSessionActive: "function",
-                authentication: undefined,
-                accountManagement: undefined,
-                administration: undefined,
-                authorization: undefined
-            }))
-            .start(undefined);
+        {
+            label: "each category applied to a client carries its own contract operations and no service-backed operation is reachable directly on the client",
+            run: async () => {
+                const state = await CTGTest.init("category operation surfaces")
+                    .stage("construct", () => {
+                        const { client } = clientFor([]);
+                        const auth = Authentication.init(client);
+                        const account = AccountManagement.init(client);
+                        const admin = Administration.init(client);
+                        const allServiceOps = [...authOperations, ...accountOperations, ...adminOperations];
+                        const duplicateCount = allServiceOps.length - new Set(allServiceOps).size;
+                        return {
+                            auth: operationNames(auth),
+                            account: operationNames(account),
+                            admin: operationNames(admin),
+                            authorization: operationNames(Authorization),
+                            duplicateCount,
+                            clientOps: allServiceOps.filter((name) => typeof Reflect.get(client, name) === "function")
+                        };
+                    })
+                    .assert("category surfaces", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        auth: [...authOperations].sort(),
+                        account: [...accountOperations].sort(),
+                        admin: [...adminOperations].sort(),
+                        authorization: [...authorizationOperations].sort(),
+                        duplicateCount: 0,
+                        clientOps: []
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "applying a category to a client yields operations that behave as specified",
+            run: async () => {
+                const state = await CTGTest.init("category operation behavior")
+                    .stage("act", async () => {
+                        const { client, transport } = clientFor([{ response: success(authenticated(oldToken)) }]);
+                        const result = await Authentication.init(client).login({ email: "a@example.test", password: "p" }) as Authenticated;
+                        return {
+                            result,
+                            request: transport.requestAt(0),
+                            sessionToken: client.session().access_token
+                        };
+                    })
+                    .assert("login behavior", (state) => ({
+                        url: state.subject.request.url,
+                        method: state.subject.request.method,
+                        authorization: state.subject.request.headers?.Authorization,
+                        resultToken: state.subject.result.access_token,
+                        sessionToken: state.subject.sessionToken
+                    }), CTGTestPredicates.equals<unknown>({
+                        url: "https://s/auth/login",
+                        method: "POST",
+                        authorization: undefined,
+                        resultToken: oldToken,
+                        sessionToken: oldToken
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("each category applied to a client carries its own contract operations and no service-backed operation is reachable directly on the client", async () => {
-        const state = await CTGTest.init("category operation surfaces")
-            .stage("construct", () => {
-                const { client } = clientFor([]);
-                const auth = Authentication.init(client);
-                const account = AccountManagement.init(client);
-                const admin = Administration.init(client);
-                const allServiceOps = [...authOperations, ...accountOperations, ...adminOperations];
-                const duplicateCount = allServiceOps.length - new Set(allServiceOps).size;
-                return {
-                    auth: operationNames(auth),
-                    account: operationNames(account),
-                    admin: operationNames(admin),
-                    authorization: operationNames(Authorization),
-                    duplicateCount,
-                    clientOps: allServiceOps.filter((name) => typeof Reflect.get(client, name) === "function")
-                };
-            })
-            .assert("category surfaces", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                auth: [...authOperations].sort(),
-                account: [...accountOperations].sort(),
-                admin: [...adminOperations].sort(),
-                authorization: [...authorizationOperations].sort(),
-                duplicateCount: 0,
-                clientOps: []
-            }))
-            .start(undefined);
+        {
+            label: "two applications of Authentication to the same client operate on the same session",
+            run: async () => {
+                const state = await CTGTest.init("same category same client")
+                    .stage("act", async () => {
+                        const { client } = clientFor([
+                            { response: success(authenticated(oldToken)) },
+                            { response: success({ status: "logged_out" }) }
+                        ]);
+                        const auth1 = Authentication.init(client);
+                        const auth2 = Authentication.init(client);
+                        await auth1.login({ email: "a@example.test", password: "p" });
+                        const afterLogin = client.session().access_token;
+                        await auth2.logout();
+                        return { afterLogin, afterLogout: client.session() };
+                    })
+                    .assert("shared session", (state) => state.subject,
+                        CTGTestPredicates.equals<unknown>({ afterLogin: oldToken, afterLogout: { access_token: null, claims: null } }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "two clients built from the same configuration have isolated category structures",
+            run: async () => {
+                const state = await CTGTest.init("two clients isolated")
+                    .stage("act", async () => {
+                        const transport = ScriptedTransport.init([{ response: success(authenticated(oldToken)) }]);
+                        const config = { base_url: "https://s", transport, clock: FixedClock.init(1000) };
+                        const clientA = new UserbaseClient(config);
+                        const clientB = new UserbaseClient(config);
+                        await Authentication.init(clientA).login({ email: "a@example.test", password: "p" });
+                        return { a: clientA.session().access_token, b: clientB.session() };
+                    })
+                    .assert("client B unchanged", (state) => state.subject,
+                        CTGTestPredicates.equals<unknown>({ a: oldToken, b: { access_token: null, claims: null } }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("applying a category to a client yields operations that behave as specified", async () => {
-        const state = await CTGTest.init("category operation behavior")
-            .stage("act", async () => {
-                const { client, transport } = clientFor([{ response: success(authenticated(oldToken)) }]);
-                const result = await Authentication.init(client).login({ email: "a@example.test", password: "p" }) as Authenticated;
-                return {
-                    result,
-                    request: transport.requestAt(0),
-                    sessionToken: client.session().access_token
-                };
-            })
-            .assert("login behavior", (state) => ({
-                url: state.subject.request.url,
-                method: state.subject.request.method,
-                authorization: state.subject.request.headers?.Authorization,
-                resultToken: state.subject.result.access_token,
-                sessionToken: state.subject.sessionToken
-            }), CTGTestPredicates.equals<unknown>({
-                url: "https://s/auth/login",
-                method: "POST",
-                authorization: undefined,
-                resultToken: oldToken,
-                sessionToken: oldToken
-            }))
-            .start(undefined);
+        {
+            label: "mutation through Authentication is visible to AccountManagement on the next getProfile request",
+            run: async () => {
+                const state = await CTGTest.init("cross category token visibility")
+                    .stage("act", async () => {
+                        const { client, transport } = clientFor([
+                            { response: success(authenticated(oldToken)) },
+                            { response: success(profile) }
+                        ]);
+                        await Authentication.init(client).login({ email: "a@example.test", password: "p" });
+                        await AccountManagement.init(client).getProfile();
+                        return transport.requestAt(1).headers?.Authorization;
+                    })
+                    .assert("new token carried", (state) => state.subject, CTGTestPredicates.equals<unknown>(`Bearer ${oldToken}`))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "renewal started by AccountManagement is shared with concurrent Administration over the same client",
+            run: async () => {
+                const state = await CTGTest.init("cross category shared renewal")
+                    .stage("act", async () => {
+                        const { client, transport } = clientFor([
+                            { response: success(authenticated(oldToken)) },
+                            { response: failure(401, "Authorization token required") },
+                            { response: failure(401, "Authorization token required") },
+                            { response: success(authenticated(newToken)) },
+                            { response: success(profile) },
+                            { response: success([role]) }
+                        ]);
+                        await Authentication.init(client).login({ email: "a@example.test", password: "p" });
+                        const account = AccountManagement.init(client);
+                        const admin = Administration.init(client);
+                        const [profileResult, rolesResult] = await Promise.all([account.getProfile(), admin.listRoles()]);
+                        return {
+                            count: transport.requests().length - 1,
+                            urls: transport.requests().slice(1).map((request) => request.url),
+                            replayAuthorization: transport.requests().slice(4).map((request) => request.headers?.Authorization),
+                            profileResult,
+                            rolesResult
+                        };
+                    })
+                    .assert("single shared renewal", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        count: 5,
+                        urls: ["https://s/me", "https://s/admin/roles", "https://s/auth/refresh", "https://s/me", "https://s/admin/roles"],
+                        replayAuthorization: [`Bearer ${newToken}`, `Bearer ${newToken}`],
+                        profileResult: profile,
+                        rolesResult: [role]
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("two applications of Authentication to the same client operate on the same session", async () => {
-        const state = await CTGTest.init("same category same client")
-            .stage("act", async () => {
-                const { client } = clientFor([
-                    { response: success(authenticated(oldToken)) },
-                    { response: success({ status: "logged_out" }) }
-                ]);
-                const auth1 = Authentication.init(client);
-                const auth2 = Authentication.init(client);
-                await auth1.login({ email: "a@example.test", password: "p" });
-                const afterLogin = client.session().access_token;
-                await auth2.logout();
-                return { afterLogin, afterLogout: client.session() };
-            })
-            .assert("shared session", (state) => state.subject,
-                CTGTestPredicates.equals<unknown>({ afterLogin: oldToken, afterLogout: { access_token: null, claims: null } }))
-            .start(undefined);
+        {
+            label: "application-defined group over the same client carries the held session access token and is renewal-eligible",
+            run: async () => {
+                const state = await CTGTest.init("application group session credential")
+                    .stage("act", async () => {
+                        const { client, transport } = clientFor([
+                            { response: success(authenticated(oldToken)) },
+                            { response: success({ ok: true }) }
+                        ]);
+                        await Authentication.init(client).login({ email: "a@example.test", password: "p" });
+                        const group = { current: () => client.request("GET", "/app/current", undefined, undefined, "session") };
+                        const result = await group.current();
+                        return { result, authorization: transport.requestAt(1).headers?.Authorization };
+                    })
+                    .assert("group uses session token", (state) => state.subject,
+                        CTGTestPredicates.equals<unknown>({ result: { ok: true }, authorization: `Bearer ${oldToken}` }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "application-defined group operation answered with expired-token failure renews once and replays",
+            run: async () => {
+                const state = await CTGTest.init("application group renews")
+                    .stage("act", async () => {
+                        const { client, transport } = clientFor([
+                            { response: success(authenticated(oldToken)) },
+                            { response: failure(401, "Authorization token required") },
+                            { response: success(authenticated(newToken)) },
+                            { response: success({ ok: true }) }
+                        ]);
+                        await Authentication.init(client).login({ email: "a@example.test", password: "p" });
+                        const before = transport.requests().length;
+                        const result = await client.request("GET", "/app/current", undefined, undefined, "session");
+                        const requests = transport.requests().slice(before);
+                        return {
+                            result,
+                            count: requests.length,
+                            urls: requests.map((request) => request.url),
+                            replayAuthorization: transport.requestAt(before + 2).headers?.Authorization,
+                            sessionToken: client.session().access_token
+                        };
+                    })
+                    .assert("group renewal", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        result: { ok: true },
+                        count: 3,
+                        urls: ["https://s/app/current", "https://s/auth/refresh", "https://s/app/current"],
+                        replayAuthorization: `Bearer ${newToken}`,
+                        sessionToken: newToken
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("two clients built from the same configuration have isolated category structures", async () => {
-        const state = await CTGTest.init("two clients isolated")
-            .stage("act", async () => {
-                const transport = ScriptedTransport.init([{ response: success(authenticated(oldToken)) }]);
-                const config = { base_url: "https://s", transport, clock: FixedClock.init(1000) };
-                const clientA = new UserbaseClient(config);
-                const clientB = new UserbaseClient(config);
-                await Authentication.init(clientA).login({ email: "a@example.test", password: "p" });
-                return { a: clientA.session().access_token, b: clientB.session() };
-            })
-            .assert("client B unchanged", (state) => state.subject,
-                CTGTestPredicates.equals<unknown>({ a: oldToken, b: { access_token: null, claims: null } }))
-            .start(undefined);
+        {
+            label: "category structure applied to client A never reads or mutates client B session state",
+            run: async () => {
+                const state = await CTGTest.init("category A not B")
+                    .stage("act", async () => {
+                        const transportA = ScriptedTransport.init([{ response: success(authenticated(oldToken)) }]);
+                        const transportB = ScriptedTransport.init([]);
+                        const clock = FixedClock.init(1000);
+                        const clientA = new UserbaseClient({ base_url: "https://s", transport: transportA, clock });
+                        const clientB = new UserbaseClient({ base_url: "https://s", transport: transportB, clock });
+                        await Authentication.init(clientA).login({ email: "a@example.test", password: "p" });
+                        return { clientA: clientA.session().access_token, clientB: clientB.session(), bRequests: transportB.requests().length };
+                    })
+                    .assert("B untouched", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        clientA: oldToken,
+                        clientB: { access_token: null, claims: null },
+                        bRequests: 0
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "client has no authorization property and no Authorization operation is reachable through a client",
+            run: async () => {
+                const state = await CTGTest.init("authorization absence")
+                    .stage("construct", () => {
+                        const { client } = clientFor([]);
+                        return {
+                            authorizationProperty: Reflect.get(client, "authorization"),
+                            reachable: authorizationOperations.filter((name) => typeof Reflect.get(client, name) === "function")
+                        };
+                    })
+                    .assert("not on client", (state) => state.subject,
+                        CTGTestPredicates.equals<unknown>({ authorizationProperty: undefined, reachable: [] }))
+                    .start(undefined);
+                return state;
+            }
+        }
+    ]
+};
 
-    it("mutation through Authentication is visible to AccountManagement on the next getProfile request", async () => {
-        const state = await CTGTest.init("cross category token visibility")
-            .stage("act", async () => {
-                const { client, transport } = clientFor([
-                    { response: success(authenticated(oldToken)) },
-                    { response: success(profile) }
-                ]);
-                await Authentication.init(client).login({ email: "a@example.test", password: "p" });
-                await AccountManagement.init(client).getProfile();
-                return transport.requestAt(1).headers?.Authorization;
-            })
-            .assert("new token carried", (state) => state.subject, CTGTestPredicates.equals<unknown>(`Bearer ${oldToken}`))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("renewal started by AccountManagement is shared with concurrent Administration over the same client", async () => {
-        const state = await CTGTest.init("cross category shared renewal")
-            .stage("act", async () => {
-                const { client, transport } = clientFor([
-                    { response: success(authenticated(oldToken)) },
-                    { response: failure(401, "Authorization token required") },
-                    { response: failure(401, "Authorization token required") },
-                    { response: success(authenticated(newToken)) },
-                    { response: success(profile) },
-                    { response: success([role]) }
-                ]);
-                await Authentication.init(client).login({ email: "a@example.test", password: "p" });
-                const account = AccountManagement.init(client);
-                const admin = Administration.init(client);
-                const [profileResult, rolesResult] = await Promise.all([account.getProfile(), admin.listRoles()]);
-                return {
-                    count: transport.requests().length - 1,
-                    urls: transport.requests().slice(1).map((request) => request.url),
-                    replayAuthorization: transport.requests().slice(4).map((request) => request.headers?.Authorization),
-                    profileResult,
-                    rolesResult
-                };
-            })
-            .assert("single shared renewal", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                count: 5,
-                urls: ["https://s/me", "https://s/admin/roles", "https://s/auth/refresh", "https://s/me", "https://s/admin/roles"],
-                replayAuthorization: [`Bearer ${newToken}`, `Bearer ${newToken}`],
-                profileResult: profile,
-                rolesResult: [role]
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("application-defined group over the same client carries the held session access token and is renewal-eligible", async () => {
-        const state = await CTGTest.init("application group session credential")
-            .stage("act", async () => {
-                const { client, transport } = clientFor([
-                    { response: success(authenticated(oldToken)) },
-                    { response: success({ ok: true }) }
-                ]);
-                await Authentication.init(client).login({ email: "a@example.test", password: "p" });
-                const group = { current: () => client.request("GET", "/app/current", undefined, undefined, "session") };
-                const result = await group.current();
-                return { result, authorization: transport.requestAt(1).headers?.Authorization };
-            })
-            .assert("group uses session token", (state) => state.subject,
-                CTGTestPredicates.equals<unknown>({ result: { ok: true }, authorization: `Bearer ${oldToken}` }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("application-defined group operation answered with expired-token failure renews once and replays", async () => {
-        const state = await CTGTest.init("application group renews")
-            .stage("act", async () => {
-                const { client, transport } = clientFor([
-                    { response: success(authenticated(oldToken)) },
-                    { response: failure(401, "Authorization token required") },
-                    { response: success(authenticated(newToken)) },
-                    { response: success({ ok: true }) }
-                ]);
-                await Authentication.init(client).login({ email: "a@example.test", password: "p" });
-                const before = transport.requests().length;
-                const result = await client.request("GET", "/app/current", undefined, undefined, "session");
-                const requests = transport.requests().slice(before);
-                return {
-                    result,
-                    count: requests.length,
-                    urls: requests.map((request) => request.url),
-                    replayAuthorization: transport.requestAt(before + 2).headers?.Authorization,
-                    sessionToken: client.session().access_token
-                };
-            })
-            .assert("group renewal", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                result: { ok: true },
-                count: 3,
-                urls: ["https://s/app/current", "https://s/auth/refresh", "https://s/app/current"],
-                replayAuthorization: `Bearer ${newToken}`,
-                sessionToken: newToken
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("category structure applied to client A never reads or mutates client B session state", async () => {
-        const state = await CTGTest.init("category A not B")
-            .stage("act", async () => {
-                const transportA = ScriptedTransport.init([{ response: success(authenticated(oldToken)) }]);
-                const transportB = ScriptedTransport.init([]);
-                const clock = FixedClock.init(1000);
-                const clientA = new UserbaseClient({ base_url: "https://s", transport: transportA, clock });
-                const clientB = new UserbaseClient({ base_url: "https://s", transport: transportB, clock });
-                await Authentication.init(clientA).login({ email: "a@example.test", password: "p" });
-                return { clientA: clientA.session().access_token, clientB: clientB.session(), bRequests: transportB.requests().length };
-            })
-            .assert("B untouched", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                clientA: oldToken,
-                clientB: { access_token: null, claims: null },
-                bRequests: 0
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("client has no authorization property and no Authorization operation is reachable through a client", async () => {
-        const state = await CTGTest.init("authorization absence")
-            .stage("construct", () => {
-                const { client } = clientFor([]);
-                return {
-                    authorizationProperty: Reflect.get(client, "authorization"),
-                    reachable: authorizationOperations.filter((name) => typeof Reflect.get(client, name) === "function")
-                };
-            })
-            .assert("not on client", (state) => state.subject,
-                CTGTestPredicates.equals<unknown>({ authorizationProperty: undefined, reachable: [] }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-});
+export default testFile;

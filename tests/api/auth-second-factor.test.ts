@@ -1,21 +1,14 @@
 // realizes: core/03-authentication.md > Conformance Test Cases > Second Factor
 
 import {
-    describe,                        // Vitest suite grouping
-    expect,                          // Vitest assertion helper
-    it,                              // Vitest case declaration
-} from "vitest";
-import {
     CTGTest,                         // Chainable conformance test runner
     CTGTestPredicates,               // Predicate helpers for conformance assertions
-    CTGTestResult,                   // Result status constants
 } from "ctg-js-test";
+import type { TestFile } from "../run.js";                         // Test manifest contract consumed by the CTG-native runner
 import UserbaseClient from "../../src/UserbaseClient.js";              // Client under conformance test
 import Authentication from "../../src/Authentication.js";            // Authentication operation group under test
 import ScriptedTransport from "../support/ScriptedTransport.js";    // Deterministic transport test double
 import FixedClock from "../support/FixedClock.js";                  // Deterministic clock test double
-
-const { STATUS } = CTGTestResult;
 
 const success = (result: unknown) => ({
     status: 200,
@@ -97,113 +90,126 @@ const rejectValue = async (promise: TestPromise): Promise<TestErrorShape | null>
 const afterMFASeed = (transport: TestScriptedTransport) => transport.requests().slice(1);
 const afterSessionAndMFASeed = (transport: TestScriptedTransport) => transport.requests().slice(2);
 
-describe("authentication second factor conformance", () => {
+const testFile: TestFile = {
+    label: "authentication second factor conformance",
+    cases: [
+        {
+            label: "verifyMFA({ mfa_token: M, code: \"123456\" }) carries M, replaces session, and applies the listener once",
+            run: async () => {
+                const state = await CTGTest.init("verify mfa success")
+                    .stage("act", async () => {
+                        const { client, auth, transport } = await makeMFAClient([
+                            { response: success(authenticated) }
+                        ]);
+                        const seen: unknown[] = [];
+                        client.subscribe((session) => seen.push(session));
+                        const result = await auth.verifyMFA({ mfa_token: challenge.mfa_token, code: "123456" });
+                        const request = transport.requestAt(1);
+                        return {
+                            result,
+                            request: {
+                                method: request.method,
+                                url: request.url,
+                                authorization: request.headers?.Authorization,
+                                body: request.body
+                            },
+                            session: client.session(),
+                            listenerCount: seen.length
+                        };
+                    })
+                    .assert("challenge token completed", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        result: authenticated,
+                        request: {
+                            method: "POST",
+                            url: "https://s/auth/mfa/verify",
+                            authorization: `Bearer ${challenge.mfa_token}`,
+                            body: JSON.stringify({ code: "123456" })
+                        },
+                        session: { access_token: newToken, claims: newClaims },
+                        listenerCount: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("verifyMFA({ mfa_token: M, code: \"123456\" }) carries M, replaces session, and applies the listener once", async () => {
-        const state = await CTGTest.init("verify mfa success")
-            .stage("act", async () => {
-                const { client, auth, transport } = await makeMFAClient([
-                    { response: success(authenticated) }
-                ]);
-                const seen: unknown[] = [];
-                client.subscribe((session) => seen.push(session));
-                const result = await auth.verifyMFA({ mfa_token: challenge.mfa_token, code: "123456" });
-                const request = transport.requestAt(1);
-                return {
-                    result,
-                    request: {
-                        method: request.method,
-                        url: request.url,
-                        authorization: request.headers?.Authorization,
-                        body: request.body
-                    },
-                    session: client.session(),
-                    listenerCount: seen.length
-                };
-            })
-            .assert("challenge token completed", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                result: authenticated,
-                request: {
-                    method: "POST",
-                    url: "https://s/auth/mfa/verify",
-                    authorization: `Bearer ${challenge.mfa_token}`,
-                    body: JSON.stringify({ code: "123456" })
-                },
-                session: { access_token: newToken, claims: newClaims },
-                listenerCount: 1
-            }))
-            .start(undefined);
+        {
+            label: "verifyMFA while a session access token is held still carries M",
+            run: async () => {
+                const state = await CTGTest.init("verify mfa ignores held session")
+                    .stage("act", async () => {
+                        const { auth, transport } = await makeSessionAndMFAClient([
+                            { response: success(authenticated) }
+                        ]);
+                        await auth.verifyMFA({ mfa_token: challenge.mfa_token, code: "123456" });
+                        const request = transport.requestAt(2);
+                        return {
+                            authorization: request.headers?.Authorization,
+                            body: request.body
+                        };
+                    })
+                    .assert("mfa token used", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        authorization: `Bearer ${challenge.mfa_token}`,
+                        body: JSON.stringify({ code: "123456" })
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "verifyMFA answered 401 rejects AUTHENTICATION_REQUIRED and performs exactly one non-renewed application",
+            run: async () => {
+                const state = await CTGTest.init("verify mfa 401 no renewal")
+                    .stage("act", async () => {
+                        const { auth, transport } = await makeMFAClient([
+                            { response: failure(401, "Authorization token required") }
+                        ]);
+                        const error = await rejectValue(auth.verifyMFA({ mfa_token: challenge.mfa_token, code: "123456" }));
+                        return {
+                            type: error?.type,
+                            count: afterMFASeed(transport).length
+                        };
+                    })
+                    .assert("not renewal eligible", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        type: "AUTHENTICATION_REQUIRED",
+                        count: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("verifyMFA while a session access token is held still carries M", async () => {
-        const state = await CTGTest.init("verify mfa ignores held session")
-            .stage("act", async () => {
-                const { auth, transport } = await makeSessionAndMFAClient([
-                    { response: success(authenticated) }
-                ]);
-                await auth.verifyMFA({ mfa_token: challenge.mfa_token, code: "123456" });
-                const request = transport.requestAt(2);
-                return {
-                    authorization: request.headers?.Authorization,
-                    body: request.body
-                };
-            })
-            .assert("mfa token used", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                authorization: `Bearer ${challenge.mfa_token}`,
-                body: JSON.stringify({ code: "123456" })
-            }))
-            .start(undefined);
+        {
+            label: "verifyMFA({ mfa_token: M }) with neither code nor recovery code surfaces the service answer unchanged",
+            run: async () => {
+                
+                const fields = { code: "Required" };
+                const state = await CTGTest.init("verify mfa missing factor")
+                    .stage("act", async () => {
+                        const { auth, transport } = await makeMFAClient([
+                            { response: failure(422, fields) }
+                        ]);
+                        const error = await rejectValue(auth.verifyMFA({ mfa_token: challenge.mfa_token }));
+                        const request = transport.requestAt(1);
+                        return {
+                            type: error?.type,
+                            fields: error?.fields,
+                            count: afterMFASeed(transport).length,
+                            body: request.body
+                        };
+                    })
+                    .assert("parameter failure surfaced", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        type: "PARAMETER_REJECTED",
+                        fields,
+                        count: 1,
+                        body: JSON.stringify({})
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        }
+    ]
+};
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("verifyMFA answered 401 rejects AUTHENTICATION_REQUIRED and performs exactly one non-renewed application", async () => {
-        const state = await CTGTest.init("verify mfa 401 no renewal")
-            .stage("act", async () => {
-                const { auth, transport } = await makeMFAClient([
-                    { response: failure(401, "Authorization token required") }
-                ]);
-                const error = await rejectValue(auth.verifyMFA({ mfa_token: challenge.mfa_token, code: "123456" }));
-                return {
-                    type: error?.type,
-                    count: afterMFASeed(transport).length
-                };
-            })
-            .assert("not renewal eligible", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                type: "AUTHENTICATION_REQUIRED",
-                count: 1
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("verifyMFA({ mfa_token: M }) with neither code nor recovery code surfaces the service answer unchanged", async () => {
-        const fields = { code: "Required" };
-        const state = await CTGTest.init("verify mfa missing factor")
-            .stage("act", async () => {
-                const { auth, transport } = await makeMFAClient([
-                    { response: failure(422, fields) }
-                ]);
-                const error = await rejectValue(auth.verifyMFA({ mfa_token: challenge.mfa_token }));
-                const request = transport.requestAt(1);
-                return {
-                    type: error?.type,
-                    fields: error?.fields,
-                    count: afterMFASeed(transport).length,
-                    body: request.body
-                };
-            })
-            .assert("parameter failure surfaced", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                type: "PARAMETER_REJECTED",
-                fields,
-                count: 1,
-                body: JSON.stringify({})
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-});
+export default testFile;

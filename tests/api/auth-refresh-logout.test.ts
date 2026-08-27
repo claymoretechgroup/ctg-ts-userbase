@@ -1,22 +1,15 @@
 // realizes: core/03-authentication.md > Conformance Test Cases > Refresh and Logout
 
 import {
-    describe,                        // Vitest suite grouping
-    expect,                          // Vitest assertion helper
-    it,                              // Vitest case declaration
-} from "vitest";
-import {
     CTGTest,                         // Chainable conformance test runner
     CTGTestPredicates,               // Predicate helpers for conformance assertions
-    CTGTestResult,                   // Result status constants
 } from "ctg-js-test";
+import type { TestFile } from "../run.js";                         // Test manifest contract consumed by the CTG-native runner
 import UserbaseClient from "../../src/UserbaseClient.js";              // Client under conformance test
 import Authentication from "../../src/Authentication.js";            // Authentication operation group under test
 import type { Request } from "../../src/types.js";                  // Request shape inspected by assertions
 import ScriptedTransport from "../support/ScriptedTransport.js";    // Deterministic transport test double
 import FixedClock from "../support/FixedClock.js";                  // Deterministic clock test double
-
-const { STATUS } = CTGTestResult;
 
 const success = (result: unknown) => ({
     status: 200,
@@ -84,188 +77,206 @@ const requestSummary = (request: Request) => ({
     hasContentType: hasHeader(request, "Content-Type")
 });
 
-describe("authentication refresh and logout conformance", () => {
+const testFile: TestFile = {
+    label: "authentication refresh and logout conformance",
+    cases: [
+        {
+            label: "refresh succeeding sends POST /auth/refresh with no authorization or body, replaces session, and applies the listener once",
+            run: async () => {
+                const state = await CTGTest.init("refresh success")
+                    .stage("act", async () => {
+                        const { client, auth, transport } = await makeSeededClient([
+                            { response: success(authenticated(newToken, 4000)) }
+                        ]);
+                        const seen: unknown[] = [];
+                        client.subscribe((session) => seen.push(session));
+                        const result = await auth.refresh();
+                        return {
+                            result,
+                            request: requestSummary(transport.requestAt(1)),
+                            session: client.session(),
+                            listenerCount: seen.length
+                        };
+                    })
+                    .assert("refresh effects", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        result: authenticated(newToken, 4000),
+                        request: {
+                            method: "POST",
+                            url: "https://s/auth/refresh",
+                            authorization: undefined,
+                            body: null,
+                            credentials: "include",
+                            hasContentType: false
+                        },
+                        session: { access_token: newToken, claims: newClaims },
+                        listenerCount: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("refresh succeeding sends POST /auth/refresh with no authorization or body, replaces session, and applies the listener once", async () => {
-        const state = await CTGTest.init("refresh success")
-            .stage("act", async () => {
-                const { client, auth, transport } = await makeSeededClient([
-                    { response: success(authenticated(newToken, 4000)) }
-                ]);
-                const seen: unknown[] = [];
-                client.subscribe((session) => seen.push(session));
-                const result = await auth.refresh();
-                return {
-                    result,
-                    request: requestSummary(transport.requestAt(1)),
-                    session: client.session(),
-                    listenerCount: seen.length
-                };
-            })
-            .assert("refresh effects", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                result: authenticated(newToken, 4000),
-                request: {
-                    method: "POST",
-                    url: "https://s/auth/refresh",
-                    authorization: undefined,
-                    body: null,
-                    credentials: "include",
-                    hasContentType: false
-                },
-                session: { access_token: newToken, claims: newClaims },
-                listenerCount: 1
-            }))
-            .start(undefined);
+        {
+            label: "refresh answered 401 rejects AUTHENTICATION_REQUIRED, clears session, and applies the listener once",
+            run: async () => {
+                const state = await CTGTest.init("refresh 401")
+                    .stage("act", async () => {
+                        const { client, auth } = await makeSeededClient([
+                            { response: failure(401, "Refresh required") }
+                        ]);
+                        const seen: unknown[] = [];
+                        client.subscribe((session) => seen.push(session));
+                        const error = await rejectValue(auth.refresh());
+                        return { type: error?.type, session: client.session(), listenerCount: seen.length };
+                    })
+                    .assert("refresh auth failure clears", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        type: "AUTHENTICATION_REQUIRED",
+                        session: { access_token: null, claims: null },
+                        listenerCount: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "refresh whose transport rejects rejects TRANSPORT_FAILED with POST /auth/refresh details, clears session, and applies the listener once",
+            run: async () => {
+                const state = await CTGTest.init("refresh transport failure")
+                    .stage("act", async () => {
+                        const { client, auth } = await makeSeededClient([
+                            { reject: new Error("network down") }
+                        ]);
+                        const seen: unknown[] = [];
+                        client.subscribe((session) => seen.push(session));
+                        const error = await rejectValue(auth.refresh());
+                        return {
+                            type: error?.type,
+                            method: error?.details?.method,
+                            urlEndsWithRefresh: typeof error?.details?.url === "string" &&
+                                error.details.url.endsWith("/auth/refresh"),
+                            session: client.session(),
+                            listenerCount: seen.length
+                        };
+                    })
+                    .assert("transport failure surfaced", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        type: "TRANSPORT_FAILED",
+                        method: "POST",
+                        urlEndsWithRefresh: true,
+                        session: { access_token: null, claims: null },
+                        listenerCount: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("refresh answered 401 rejects AUTHENTICATION_REQUIRED, clears session, and applies the listener once", async () => {
-        const state = await CTGTest.init("refresh 401")
-            .stage("act", async () => {
-                const { client, auth } = await makeSeededClient([
-                    { response: failure(401, "Refresh required") }
-                ]);
-                const seen: unknown[] = [];
-                client.subscribe((session) => seen.push(session));
-                const error = await rejectValue(auth.refresh());
-                return { type: error?.type, session: client.session(), listenerCount: seen.length };
-            })
-            .assert("refresh auth failure clears", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                type: "AUTHENTICATION_REQUIRED",
-                session: { access_token: null, claims: null },
-                listenerCount: 1
-            }))
-            .start(undefined);
+        {
+            label: "a refused cross-origin preflight surfaces TRANSPORT_FAILED with request details and no second attempt",
+            run: async () => {
+                const state = await CTGTest.init("refresh preflight refusal")
+                    .stage("act", async () => {
+                        const { auth, transport } = await makeSeededClient([
+                            { reject: new TypeError("Failed to fetch") }
+                        ]);
+                        const error = await rejectValue(auth.refresh());
+                        const requests = afterSeed(transport);
+                        return {
+                            type: error?.type,
+                            status: error?.status,
+                            method: error?.details?.method,
+                            url: error?.details?.url,
+                            count: requests.length,
+                            credentials: requests[0]?.credentials
+                        };
+                    })
+                    .assert("single credentialed attempt", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        type: "TRANSPORT_FAILED",
+                        status: null,
+                        method: "POST",
+                        url: "https://s/auth/refresh",
+                        count: 1,
+                        credentials: "include"
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "logout succeeding returns logged_out, clears session, applies the listener once, and carries no authorization header",
+            run: async () => {
+                const state = await CTGTest.init("logout success")
+                    .stage("act", async () => {
+                        const { client, auth, transport } = await makeSeededClient([
+                            { response: success({ status: "logged_out" }) }
+                        ]);
+                        const seen: unknown[] = [];
+                        client.subscribe((session) => seen.push(session));
+                        const result = await auth.logout();
+                        return {
+                            result,
+                            request: requestSummary(transport.requestAt(1)),
+                            session: client.session(),
+                            listenerCount: seen.length
+                        };
+                    })
+                    .assert("logout effects", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        result: { status: "logged_out" },
+                        request: {
+                            method: "POST",
+                            url: "https://s/auth/logout",
+                            authorization: undefined,
+                            body: null,
+                            credentials: "include",
+                            hasContentType: false
+                        },
+                        session: { access_token: null, claims: null },
+                        listenerCount: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-    it("refresh whose transport rejects rejects TRANSPORT_FAILED with POST /auth/refresh details, clears session, and applies the listener once", async () => {
-        const state = await CTGTest.init("refresh transport failure")
-            .stage("act", async () => {
-                const { client, auth } = await makeSeededClient([
-                    { reject: new Error("network down") }
-                ]);
-                const seen: unknown[] = [];
-                client.subscribe((session) => seen.push(session));
-                const error = await rejectValue(auth.refresh());
-                return {
-                    type: error?.type,
-                    method: error?.details?.method,
-                    urlEndsWithRefresh: typeof error?.details?.url === "string" &&
-                        error.details.url.endsWith("/auth/refresh"),
-                    session: client.session(),
-                    listenerCount: seen.length
-                };
-            })
-            .assert("transport failure surfaced", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                type: "TRANSPORT_FAILED",
-                method: "POST",
-                urlEndsWithRefresh: true,
-                session: { access_token: null, claims: null },
-                listenerCount: 1
-            }))
-            .start(undefined);
+        {
+            label: "logout whose transport rejects rejects TRANSPORT_FAILED and still clears session and applies the listener",
+            run: async () => {
+                const state = await CTGTest.init("logout transport failure")
+                    .stage("act", async () => {
+                        const { client, auth } = await makeSeededClient([
+                            { reject: new Error("network down") }
+                        ]);
+                        const seen: unknown[] = [];
+                        client.subscribe((session) => seen.push(session));
+                        const error = await rejectValue(auth.logout());
+                        return { type: error?.type, session: client.session(), listenerCount: seen.length };
+                    })
+                    .assert("logout failure clears", (state) => state.subject, CTGTestPredicates.equals<unknown>({
+                        type: "TRANSPORT_FAILED",
+                        session: { access_token: null, claims: null },
+                        listenerCount: 1
+                    }))
+                    .start(undefined);
+                return state;
+            }
+        },
 
-        expect(state.status).toBe(STATUS.PASS);
-    });
+        {
+            label: "logout with no service session answered 200 logged_out returns it with no error",
+            run: async () => {
+                const state = await CTGTest.init("logout no service session")
+                    .stage("act", async () => {
+                        const { auth } = makeClient([{ response: success({ status: "logged_out" }) }]);
+                        return await auth.logout();
+                    })
+                    .assert("idempotent logout", (state) => state.subject,
+                        CTGTestPredicates.equals<unknown>({ status: "logged_out" }))
+                    .start(undefined);
+                return state;
+            }
+        }
+    ]
+};
 
-    it("a refused cross-origin preflight surfaces TRANSPORT_FAILED with request details and no second attempt", async () => {
-        const state = await CTGTest.init("refresh preflight refusal")
-            .stage("act", async () => {
-                const { auth, transport } = await makeSeededClient([
-                    { reject: new TypeError("Failed to fetch") }
-                ]);
-                const error = await rejectValue(auth.refresh());
-                const requests = afterSeed(transport);
-                return {
-                    type: error?.type,
-                    status: error?.status,
-                    method: error?.details?.method,
-                    url: error?.details?.url,
-                    count: requests.length,
-                    credentials: requests[0]?.credentials
-                };
-            })
-            .assert("single credentialed attempt", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                type: "TRANSPORT_FAILED",
-                status: null,
-                method: "POST",
-                url: "https://s/auth/refresh",
-                count: 1,
-                credentials: "include"
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("logout succeeding returns logged_out, clears session, applies the listener once, and carries no authorization header", async () => {
-        const state = await CTGTest.init("logout success")
-            .stage("act", async () => {
-                const { client, auth, transport } = await makeSeededClient([
-                    { response: success({ status: "logged_out" }) }
-                ]);
-                const seen: unknown[] = [];
-                client.subscribe((session) => seen.push(session));
-                const result = await auth.logout();
-                return {
-                    result,
-                    request: requestSummary(transport.requestAt(1)),
-                    session: client.session(),
-                    listenerCount: seen.length
-                };
-            })
-            .assert("logout effects", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                result: { status: "logged_out" },
-                request: {
-                    method: "POST",
-                    url: "https://s/auth/logout",
-                    authorization: undefined,
-                    body: null,
-                    credentials: "include",
-                    hasContentType: false
-                },
-                session: { access_token: null, claims: null },
-                listenerCount: 1
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("logout whose transport rejects rejects TRANSPORT_FAILED and still clears session and applies the listener", async () => {
-        const state = await CTGTest.init("logout transport failure")
-            .stage("act", async () => {
-                const { client, auth } = await makeSeededClient([
-                    { reject: new Error("network down") }
-                ]);
-                const seen: unknown[] = [];
-                client.subscribe((session) => seen.push(session));
-                const error = await rejectValue(auth.logout());
-                return { type: error?.type, session: client.session(), listenerCount: seen.length };
-            })
-            .assert("logout failure clears", (state) => state.subject, CTGTestPredicates.equals<unknown>({
-                type: "TRANSPORT_FAILED",
-                session: { access_token: null, claims: null },
-                listenerCount: 1
-            }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-
-    it("logout with no service session answered 200 logged_out returns it with no error", async () => {
-        const state = await CTGTest.init("logout no service session")
-            .stage("act", async () => {
-                const { auth } = makeClient([{ response: success({ status: "logged_out" }) }]);
-                return await auth.logout();
-            })
-            .assert("idempotent logout", (state) => state.subject,
-                CTGTestPredicates.equals<unknown>({ status: "logged_out" }))
-            .start(undefined);
-
-        expect(state.status).toBe(STATUS.PASS);
-    });
-});
+export default testFile;

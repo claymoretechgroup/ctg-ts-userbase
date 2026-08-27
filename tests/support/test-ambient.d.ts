@@ -127,6 +127,7 @@ declare module "node:crypto" {
 declare module "node:fs" {
     export function existsSync(path: string | URL): boolean;
     export function readFileSync(path: string | URL, encoding: BufferEncoding): string;
+    export function readdirSync(path: string | URL): string[];
     export function writeFileSync(path: string | URL, data: string): void;
 }
 
@@ -149,6 +150,8 @@ declare module "node:url" {
 type BufferEncoding = "utf8" | "utf-8" | "base64" | "base64url" | string;
 
 declare const process: {
+    argv: string[];
     env: Record<string, string | undefined>;
+    exitCode?: number;
     cwd(): string;
 };
